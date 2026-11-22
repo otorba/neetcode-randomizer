@@ -38,8 +38,12 @@ at neetcode.io. Keep the original copyright line in `LICENSE`.
   entry per handled message with its result, plus page events the content script sends as
   `DEBUG_LOG` (`logDebugEvent`: submit clicked, verdict seen, timeouts, failed requests). When
   the user reports a problem, ask for that file and read it before reasoning from the code.
-- `content.js`: everything on the problem page. Shadow-DOM hosts for the sidebar, header timer (with a pause / resume button),
-  accepted prompt and summary screen, each with its own `get*Styles()` function. The NeetCode-specific
+- `content.js`: everything on the problem page. Two Shadow-DOM hosts: the session bar in the navbar
+  (`renderSessionBar`: timers, pause / resume button, and an arrow button that opens the session
+  menu, a dropdown that also holds the accepted / skip prompt) and the summary screen. The bar,
+  menu and prompt each have a `get*Styles()` function but share one shadow root, so their
+  selectors stay scoped (`.timer-bar`, `.menu`, `.prompt`). The menu's open state is not stored;
+  only a new prompt opens it, so it stays collapsed once the user hides it. The NeetCode-specific
   hooks are the constants at the top (`SUBMIT_BUTTON_SELECTOR`, `RESULT_SELECTOR`, `RESET_*`,
   `EDITOR_SELECTOR`, `PROBLEM_TITLE_SELECTOR`, the `HINT_*` help hooks) plus `getChangedSubmissionStatus`,
   `scheduleEditorReset`, `findResetConfirmButton` and `findPageHeaderAnchor`. Everything else is site-agnostic.
@@ -51,7 +55,7 @@ at neetcode.io. Keep the original copyright line in `LICENSE`.
 ## Adaptive sessions
 
 - The goal is pattern recognition without knowing the topic, so nothing may show the topic of the
-  current problem before the guess: not the sidebar, not the prompt, and NeetCode's Topics
+  current problem before the guess: not the session menu, not the prompt, and NeetCode's Topics
   `<details>` stays hidden (`syncTopicsDisclosure`). The summary screen and the progress page are
   fine.
 - `patternChoices` is every pattern for adaptive sessions (the options must not hint at the pool),
@@ -124,7 +128,7 @@ at neetcode.io. Keep the original copyright line in `LICENSE`.
   `.monaco-editor`.
 - Title: `h1.problem-title` on the question tab, text is `problemConfig.name`. It often differs from
   the bundle list's `problem` (old LeetCode names: "Walls And Gates" vs "Islands and Treasure"), so
-  the sidebar shows the page heading for the current problem; everything else uses `title`.
+  the session menu shows the page heading for the current problem; everything else uses `title`.
 - Bare `<header>` tags on the problem page belong to modals. The navbar is `app-problem-navbar .my-navbar`
   (host has `overflow-x: hidden`).
 - To re-discover hooks: fetch `https://neetcode.io/practice`, take `runtime.<hash>.js`, download the

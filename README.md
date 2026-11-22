@@ -24,9 +24,10 @@ extension (MIT) to NeetCode.
   between patterns, recent attempts, export / import / clear of the history.
 - Problems open on `neetcode.io/problems/<slug>`. Next unlocks only after an accepted **Submit**
   (a passing Run does not count).
-- In-page session sidebar (`Alt+Shift+H` to expand/collapse): session and problem timers, progress,
-  Next, Skip, Pause, Regenerate question, End session.
-- Session and problem timers in the problem navbar.
+- Session bar in the problem navbar: session and problem timers, pause, and an arrow button
+  (`Alt+Shift+H`) that opens a dropdown with progress, Next, Skip, Pause, Regenerate question and
+  End session. After Accepted the pattern question and the help picker open in the same dropdown;
+  it can be collapsed and reopened without moving on.
 - While a session runs, the toolbar popup shows its progress and a button back to the session tab
   instead of the setup form.
 - Optional auto-reset of the editor to the starter code when a queued problem opens.

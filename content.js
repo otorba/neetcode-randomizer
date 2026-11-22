@@ -40,10 +40,13 @@ const PAUSE_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
 const PLAY_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>';
+const CHEVRON_DOWN_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
 const TOGGLE_SHORTCUT_LABEL = "Alt+Shift+H";
 
 let activeSession = null;
-let sidebarPrefs = { expanded: false };
+// The dropdown under the session bar. Not stored: it starts closed on every page load.
+let sessionMenuOpen = false;
 let waitingForSubmissionResult = false;
 let submissionStartedAt = 0;
 let submissionTimeoutId = null;
@@ -61,41 +64,32 @@ let pageTitle = { slug: null, title: "" };
 let lastAutoResetSlug = null;
 let overlayMessage = "";
 let actionPending = false;
-let sidebarHost = null;
-let outcomePromptHost = null;
-// "accepted" or "skip" while the outcome prompt is open, otherwise null.
+// Holds the timer bar, the menu button and the session menu.
+let sessionBarHost = null;
+// "accepted" or "skip" while the session menu shows the outcome prompt, otherwise null.
 let outcomePromptMode = null;
-// The sidebar that shows overlayMessage is usually collapsed, so the prompt shows its own failures.
+// Shown in red inside the prompt; the menu's notice then skips the same text.
 let outcomePromptError = "";
-let headerTimerHost = null;
 let celebrationHost = null;
 let celebrationSessionId = null;
 
 document.addEventListener("click", handleDocumentClick, true);
 document.addEventListener("keydown", handleKeydown, true);
 chrome.storage.onChanged.addListener(handleStorageChange);
-window.addEventListener("resize", positionHeaderTimer);
+window.addEventListener("resize", positionSessionBar);
 void initialize();
 
 async function initialize() {
-  const stored = await chrome.storage.local.get([
-    SESSION_STORAGE_KEY,
-    SETTINGS_STORAGE_KEY
-  ]);
+  const stored = await chrome.storage.local.get(SESSION_STORAGE_KEY);
   activeSession = stored[SESSION_STORAGE_KEY] || null;
-  sidebarPrefs = normalizeSidebarPrefs(
-    stored[SETTINGS_STORAGE_KEY]?.sidebarPrefs ||
-      stored[SETTINGS_STORAGE_KEY]?.overlayPrefs
-  );
 
-  renderSessionSidebar();
-  renderHeaderTimer();
-  syncTimerState();
   if (isSessionComplete(activeSession)) {
     showCelebrationScreen();
   } else {
     syncOutcomePrompt();
   }
+  renderSessionBar();
+  syncTimerState();
   startWatching();
 
   lastObservedSlug = getProblemSlug();
@@ -103,18 +97,6 @@ async function initialize() {
   void maybeScheduleEditorReset();
   maybeReportSolutionView();
   syncTopicsDisclosure();
-}
-
-function normalizeSidebarPrefs(prefs = {}) {
-  if (prefs.expanded != null) {
-    return { expanded: Boolean(prefs.expanded) };
-  }
-
-  if (prefs.visible != null) {
-    return { expanded: Boolean(prefs.visible) };
-  }
-
-  return { expanded: false };
 }
 
 function startWatching() {
@@ -170,8 +152,7 @@ function beginSubmissionWatch() {
     clearSubmissionWatch();
     logDebugEvent("submission_timeout", { slug: getCurrentProblem()?.slug });
     overlayMessage = "Result detection timed out. Submit again to retry.";
-    renderSessionSidebar();
-    renderHeaderTimer();
+    renderSessionBar();
   }, SUBMISSION_TIMEOUT_MS);
 
   void checkForSubmissionResult();
@@ -186,7 +167,7 @@ function startUrlWatching() {
     // NeetCode renders the question tab lazily, so keep checking for its Topics block and heading.
     syncTopicsDisclosure();
     syncPageTitle();
-    positionHeaderTimer();
+    positionSessionBar();
 
     const path = window.location.pathname;
     if (path === lastObservedPath) {
@@ -226,12 +207,11 @@ function stopTimerUpdates() {
 function syncTimerState() {
   if (!activeSession) {
     stopTimerUpdates();
-    removeHeaderTimer();
-    updateTimerDisplay();
+    removeSessionBar();
     return;
   }
 
-  renderHeaderTimer();
+  renderSessionBar();
 
   if (isSessionComplete(activeSession) || isSessionPaused(activeSession)) {
     stopTimerUpdates();
@@ -262,7 +242,7 @@ function handleKeydown(event) {
   }
 
   event.preventDefault();
-  toggleSidebarExpanded();
+  toggleSessionMenu();
 }
 
 function handleDocumentClick(event) {
@@ -284,8 +264,7 @@ function handleDocumentClick(event) {
   beginSubmissionWatch();
   logDebugEvent("submit_clicked", { slug: getCurrentProblem().slug });
   overlayMessage = "Checking submission result…";
-  renderSessionSidebar();
-  renderHeaderTimer();
+  renderSessionBar();
   syncTimerState();
 }
 
@@ -327,8 +306,7 @@ async function checkForSubmissionResult() {
       sessionId: activeSession.id
     });
     overlayMessage = `Not accepted: ${status}`;
-    renderSessionSidebar();
-    renderHeaderTimer();
+    renderSessionBar();
     return;
   }
 
@@ -346,9 +324,8 @@ async function recordAcceptedAndShowPrompt() {
   if (lastReportedSessionItem === reportKey) {
     clearSubmissionWatch();
     activeSession = { ...activeSession, acceptedSlug: currentProblem.slug };
-    renderSessionSidebar();
-    renderHeaderTimer();
     openOutcomePrompt("accepted");
+    renderSessionBar();
     return;
   }
 
@@ -376,8 +353,7 @@ async function recordAcceptedAndShowPrompt() {
     overlayMessage = error.message;
   }
 
-  renderSessionSidebar();
-  renderHeaderTimer();
+  renderSessionBar();
   syncTimerState();
 }
 
@@ -450,14 +426,6 @@ function handleStorageChange(changes, areaName) {
     return;
   }
 
-  if (changes[SETTINGS_STORAGE_KEY]) {
-    const nextSettings = changes[SETTINGS_STORAGE_KEY].newValue || {};
-    sidebarPrefs = normalizeSidebarPrefs(
-      nextSettings.sidebarPrefs || nextSettings.overlayPrefs
-    );
-    applySidebarExpandedState();
-  }
-
   if (!changes[SESSION_STORAGE_KEY]) {
     return;
   }
@@ -471,10 +439,9 @@ function handleStorageChange(changes, areaName) {
     lastReportedSessionItem = null;
     overlayMessage = "";
     celebrationSessionId = null;
-    removeOutcomePrompt();
+    closeOutcomePrompt();
     removeCelebrationScreen();
-    removeSidebarHost();
-    removeHeaderTimer();
+    removeSessionBar();
     return;
   }
 
@@ -485,14 +452,12 @@ function handleStorageChange(changes, areaName) {
     celebrationSessionId = null;
     lastAutoResetSlug = null;
     removeCelebrationScreen();
-    removeOutcomePrompt();
-    sidebarPrefs.expanded = true;
-    void saveSidebarPrefs();
+    closeOutcomePrompt();
     void maybeScheduleEditorReset();
   } else if (previousSession?.currentIndex !== activeSession.currentIndex) {
     clearSubmissionWatch();
     overlayMessage = "";
-    removeOutcomePrompt();
+    closeOutcomePrompt();
     void maybeScheduleEditorReset();
   } else if (
     getCurrentProblem(previousSession)?.slug !==
@@ -501,7 +466,7 @@ function handleStorageChange(changes, areaName) {
     clearSubmissionWatch();
     lastReportedSessionItem = null;
     overlayMessage = "New question loaded.";
-    removeOutcomePrompt();
+    closeOutcomePrompt();
     void maybeScheduleEditorReset();
   }
 
@@ -512,246 +477,302 @@ function handleStorageChange(changes, areaName) {
   }
 
   syncTopicsDisclosure();
-  renderSessionSidebar();
-  renderHeaderTimer();
+  renderSessionBar();
   syncTimerState();
 }
 
-function renderSessionSidebar() {
+function renderSessionBar() {
   if (!activeSession) {
-    removeSidebarHost();
-    removeHeaderTimer();
+    removeSessionBar();
     return;
   }
 
-  ensureSidebarHost();
+  ensureSessionBarHost();
+  mountSessionBar();
 
-  const shadow = sidebarHost.shadowRoot;
   const total = getSessionSize(activeSession);
-  const currentProblem = getCurrentProblem();
   const isComplete = activeSession.currentIndex >= total;
-  const isAccepted =
-    Boolean(currentProblem) &&
-    activeSession.acceptedSlug === currentProblem.slug;
   const isPaused = isSessionPaused();
-  const progress = total
-    ? Math.min((activeSession.currentIndex / total) * 100, 100)
-    : 0;
   const position = isComplete
     ? `${total}/${total}`
     : `${activeSession.currentIndex + 1}/${total}`;
-  const pageMatches = isCurrentQueuedPage();
-  const isExpanded = sidebarPrefs.expanded;
+  const pauseLabel = isPaused ? "Resume session" : "Pause session";
+  const menuLabel = sessionMenuOpen ? "Hide session details" : "Show session details";
+  const shadow = sessionBarHost.shadowRoot;
+  // Rendering replaces the menu, so its scroll position is carried over.
+  const menuScrollTop = shadow.querySelector(".menu")?.scrollTop || 0;
 
   shadow.innerHTML = `
-    <style>${getSidebarStyles()}</style>
-    <aside class="sidebar ${isExpanded ? "expanded" : "collapsed"}" aria-label="NeetCode Randomizer session">
-      <button
-        class="toggle-tab"
-        data-action="toggle"
-        aria-expanded="${isExpanded}"
-        aria-label="${isExpanded ? "Collapse session sidebar" : "Expand session sidebar"}"
-        title="${isExpanded ? "Collapse sidebar" : "Expand sidebar"}"
-      >
-        <span class="chevron" aria-hidden="true">${isExpanded ? "›" : "‹"}</span>
-        <span class="tab-label">NC</span>
-        <span class="tab-progress">${position}</span>
-      </button>
-
-      <div class="panel">
-        <header class="header">
-          <div>
-            <p class="eyebrow">Practice session</p>
-            <h2>NeetCode Randomizer</h2>
-          </div>
-          <span class="state ${isAccepted ? "accepted" : ""}">
-            ${isComplete ? "Complete" : isAccepted ? "Accepted" : isPaused ? "Paused" : "In progress"}
-          </span>
-        </header>
-
-        <div class="timers">
-          <div class="timer">
-            <span class="timer-label">Session</span>
-            <strong id="lr-session-timer">${formatElapsed(getSessionElapsed(activeSession))}</strong>
-          </div>
-          <div class="timer">
-            <span class="timer-label">Problem</span>
-            <strong id="lr-problem-timer">${formatElapsed(getProblemElapsed())}</strong>
-          </div>
-        </div>
-
-        <div class="progress-row">
-          <span>Problem ${position.replace("/", " of ")}</span>
-          <span>${activeSession.completedSlugs.length} solved</span>
-        </div>
-        <div class="progress-track" aria-hidden="true">
-          <span style="width: ${progress}%"></span>
-        </div>
-
-        <section class="problem">
-          <p class="label">${isComplete ? "Session complete" : "Current problem"}</p>
-          <strong>${escapeHtml(currentProblem ? getDisplayedTitle(currentProblem) : "Queue finished")}</strong>
-          ${
-            currentProblem
-              ? `<span>${escapeHtml(currentProblem.difficulty)}</span>`
-              : `<span>You reached the end of this queue.</span>`
-          }
-        </section>
-
-        <div class="stats">
-          <span><strong>${activeSession.completedSlugs.length}</strong>Solved</span>
-          <span><strong>${activeSession.skippedSlugs?.length || 0}</strong>Skipped</span>
-          <span><strong>${Math.max(total - activeSession.currentIndex, 0)}</strong>Left</span>
-        </div>
-
+    <style>${getSessionBarStyles()}${getSessionMenuStyles()}${getOutcomePromptStyles()}</style>
+    <div class="session-bar">
+      <div class="timer-bar ${isPaused ? "paused" : ""}" aria-label="Practice session timers">
+        <span class="progress">${position}</span>
+        <span class="divider" aria-hidden="true"></span>
+        <span class="timer">
+          <span class="label">Session</span>
+          <strong data-timer="session">${formatElapsed(getSessionElapsed(activeSession))}</strong>
+        </span>
+        <span class="divider" aria-hidden="true"></span>
+        <span class="timer">
+          <span class="label">Problem</span>
+          <strong data-timer="problem">${formatElapsed(getProblemElapsed())}</strong>
+        </span>
         ${
-          !isComplete && !pageMatches
-            ? `<p class="notice">The current problem is open in another tab.</p>`
-            : ""
+          isComplete
+            ? ""
+            : `<button class="pause-button" type="button" data-action="pause" title="${pauseLabel}" aria-label="${pauseLabel}">${
+                isPaused ? PLAY_ICON : PAUSE_ICON
+              }</button>`
         }
-        ${
-          overlayMessage
-            ? `<p class="notice ${isAccepted ? "success" : ""}">${escapeHtml(
-                overlayMessage
-              )}</p>`
-            : ""
-        }
-
-        <div class="primary-actions">
-          <button class="button next" data-action="next" ${
-            !isAccepted || isComplete || actionPending ? "disabled" : ""
-          }>Next</button>
-          <button class="button skip" data-action="skip" ${
-            isComplete || actionPending ? "disabled" : ""
-          }>Skip</button>
-        </div>
-        <div class="secondary-actions">
-          <button class="text-button" data-action="pause" ${
-            isComplete || actionPending ? "disabled" : ""
-          }>${isPaused ? "Resume session" : "Pause session"}</button>
-          <button class="text-button" data-action="regenerate" ${
-            isComplete || actionPending ? "disabled" : ""
-          }>Regenerate Question</button>
-          <button class="text-button danger" data-action="end" ${
-            actionPending ? "disabled" : ""
-          }>End session</button>
-        </div>
-        <p class="shortcut-hint">${TOGGLE_SHORTCUT_LABEL} to expand/collapse</p>
       </div>
-    </aside>
+      <button
+        class="menu-toggle ${sessionMenuOpen ? "open" : ""} ${outcomePromptMode || ""}"
+        type="button"
+        data-action="toggle"
+        aria-expanded="${sessionMenuOpen}"
+        aria-label="${menuLabel}"
+        title="${menuLabel} (${TOGGLE_SHORTCUT_LABEL})"
+      >${CHEVRON_DOWN_ICON}</button>
+      ${sessionMenuOpen ? renderSessionMenu({ total, isComplete, isPaused, position }) : ""}
+    </div>
   `;
+
+  const menu = shadow.querySelector(".menu");
+  if (menu) {
+    menu.scrollTop = menuScrollTop;
+  }
 
   for (const button of shadow.querySelectorAll("[data-action]")) {
     button.addEventListener("click", () => {
-      if (button.dataset.action === "toggle") {
-        void toggleSidebarExpanded();
-        return;
+      const action = button.dataset.action;
+      if (action === "toggle") {
+        toggleSessionMenu();
+      } else if (action === "cancel") {
+        closeOutcomePrompt();
+        renderSessionBar();
+      } else {
+        void handleSessionAction(action);
       }
+    });
+  }
 
-      void handleSidebarAction(button.dataset.action);
+  for (const button of shadow.querySelectorAll("[data-guess]")) {
+    button.addEventListener("click", () => {
+      void submitPatternGuess(button.dataset.guess);
+    });
+  }
+
+  for (const button of shadow.querySelectorAll("[data-help]")) {
+    button.addEventListener("click", () => {
+      void submitOutsideHelp(button.dataset.help);
     });
   }
 }
 
-function ensureSidebarHost() {
-  if (sidebarHost?.isConnected) {
+function ensureSessionBarHost() {
+  if (sessionBarHost?.isConnected) {
     return;
   }
 
-  sidebarHost = document.createElement("div");
-  sidebarHost.id = "neetcode-randomizer-session-host";
-  sidebarHost.style.position = "fixed";
-  sidebarHost.style.top = "0";
-  sidebarHost.style.right = "0";
-  sidebarHost.style.height = "100vh";
-  sidebarHost.style.zIndex = "2147483647";
-  sidebarHost.attachShadow({ mode: "open" });
-  document.documentElement.appendChild(sidebarHost);
+  sessionBarHost = document.createElement("div");
+  sessionBarHost.id = "neetcode-randomizer-session-bar-host";
+  sessionBarHost.attachShadow({ mode: "open" });
 }
 
-function removeSidebarHost() {
-  sidebarHost?.remove();
-  sidebarHost = null;
+function mountSessionBar() {
+  if (sessionBarHost.parentElement !== document.documentElement) {
+    document.documentElement.appendChild(sessionBarHost);
+  }
+
+  sessionBarHost.style.position = "fixed";
+  // The navbar's own layer (above the page, under NeetCode's overlays) while the menu is
+  // closed; an open menu goes above everything.
+  sessionBarHost.style.zIndex = sessionMenuOpen ? "2147483647" : "151";
+  sessionBarHost.style.transform = "translate(-50%, -50%)";
+  positionSessionBar();
 }
 
-function applySidebarExpandedState() {
-  if (!sidebarHost?.shadowRoot) {
+// Fixed at the navbar's center, measured instead of placed inside it, so NeetCode's
+// navbar styles can't move it. Re-measured on resize and on the URL watch tick.
+function positionSessionBar() {
+  if (!sessionBarHost?.isConnected) {
     return;
   }
 
-  const sidebar = sidebarHost.shadowRoot.querySelector(".sidebar");
-  const toggle = sidebarHost.shadowRoot.querySelector(".toggle-tab");
-  if (!sidebar || !toggle) {
-    return;
-  }
-
-  sidebar.classList.toggle("expanded", sidebarPrefs.expanded);
-  sidebar.classList.toggle("collapsed", !sidebarPrefs.expanded);
-  toggle.setAttribute("aria-expanded", String(sidebarPrefs.expanded));
-  toggle.title = sidebarPrefs.expanded
-    ? "Collapse sidebar"
-    : "Expand sidebar";
-  toggle.querySelector(".chevron").textContent = sidebarPrefs.expanded
-    ? "›"
-    : "‹";
+  const rect = findPageHeaderAnchor()?.getBoundingClientRect();
+  const hasNavbar = Boolean(rect?.width && rect.height);
+  sessionBarHost.style.left = hasNavbar ? `${rect.left + rect.width / 2}px` : "50%";
+  sessionBarHost.style.top = hasNavbar ? `${rect.top + rect.height / 2}px` : "28px";
 }
 
-async function toggleSidebarExpanded(nextExpanded = !sidebarPrefs.expanded) {
-  sidebarPrefs.expanded = nextExpanded;
-  applySidebarExpandedState();
-  await saveSidebarPrefs();
+// Bare header tags on NeetCode belong to modals, so only the problem navbar qualifies.
+function findPageHeaderAnchor() {
+  return (
+    document.querySelector("app-problem-navbar .my-navbar") ||
+    document.querySelector("app-problem-navbar")
+  );
 }
 
-// Shows the outcome prompt when the session state calls for it: after an accepted
+function removeSessionBar() {
+  sessionBarHost?.remove();
+  sessionBarHost = null;
+  sessionMenuOpen = false;
+}
+
+function toggleSessionMenu() {
+  sessionMenuOpen = !sessionMenuOpen;
+  renderSessionBar();
+}
+
+// The dropdown under the session bar: the outcome prompt when one is due, then the
+// session details and actions.
+function renderSessionMenu({ total, isComplete, isPaused, position }) {
+  const currentProblem = getCurrentProblem();
+  const isAccepted =
+    Boolean(currentProblem) &&
+    activeSession.acceptedSlug === currentProblem.slug;
+  const progress = total
+    ? Math.min((activeSession.currentIndex / total) * 100, 100)
+    : 0;
+  const pageMatches = isCurrentQueuedPage();
+  // The prompt shows its own failures.
+  const showMessage =
+    Boolean(overlayMessage) &&
+    !(outcomePromptMode && overlayMessage === outcomePromptError);
+
+  return `
+    <div class="menu" role="region" aria-label="NeetCode Randomizer session">
+      ${outcomePromptMode ? renderOutcomePrompt() : ""}
+
+      <header class="menu-header">
+        <div>
+          <p class="eyebrow">Practice session</p>
+          <h2>NeetCode Randomizer</h2>
+        </div>
+        <span class="state ${isAccepted ? "accepted" : ""}">
+          ${isComplete ? "Complete" : isAccepted ? "Accepted" : isPaused ? "Paused" : "In progress"}
+        </span>
+      </header>
+
+      <div class="timers">
+        <div class="timer">
+          <span class="timer-label">Session</span>
+          <strong data-timer="session">${formatElapsed(getSessionElapsed(activeSession))}</strong>
+        </div>
+        <div class="timer">
+          <span class="timer-label">Problem</span>
+          <strong data-timer="problem">${formatElapsed(getProblemElapsed())}</strong>
+        </div>
+      </div>
+
+      <div class="progress-row">
+        <span>Problem ${position.replace("/", " of ")}</span>
+        <span>${activeSession.completedSlugs.length} solved</span>
+      </div>
+      <div class="progress-track" aria-hidden="true">
+        <span style="width: ${progress}%"></span>
+      </div>
+
+      <section class="problem">
+        <p class="label">${isComplete ? "Session complete" : "Current problem"}</p>
+        <strong>${escapeHtml(currentProblem ? getDisplayedTitle(currentProblem) : "Queue finished")}</strong>
+        ${
+          currentProblem
+            ? `<span>${escapeHtml(currentProblem.difficulty)}</span>`
+            : `<span>You reached the end of this queue.</span>`
+        }
+      </section>
+
+      <div class="stats">
+        <span><strong>${activeSession.completedSlugs.length}</strong>Solved</span>
+        <span><strong>${activeSession.skippedSlugs?.length || 0}</strong>Skipped</span>
+        <span><strong>${Math.max(total - activeSession.currentIndex, 0)}</strong>Left</span>
+      </div>
+
+      ${
+        !isComplete && !pageMatches
+          ? `<p class="notice">The current problem is open in another tab.</p>`
+          : ""
+      }
+      ${
+        showMessage
+          ? `<p class="notice ${isAccepted ? "success" : ""}">${escapeHtml(
+              overlayMessage
+            )}</p>`
+          : ""
+      }
+
+      <div class="primary-actions">
+        <button type="button" class="button next" data-action="next" ${
+          !isAccepted || isComplete || actionPending ? "disabled" : ""
+        }>Next</button>
+        <button type="button" class="button skip" data-action="skip" ${
+          isComplete || actionPending ? "disabled" : ""
+        }>Skip</button>
+      </div>
+      <div class="secondary-actions">
+        <button type="button" class="text-button" data-action="pause" ${
+          isComplete || actionPending ? "disabled" : ""
+        }>${isPaused ? "Resume session" : "Pause session"}</button>
+        <button type="button" class="text-button" data-action="regenerate" ${
+          isComplete || actionPending ? "disabled" : ""
+        }>Regenerate Question</button>
+        <button type="button" class="text-button danger" data-action="end" ${
+          actionPending ? "disabled" : ""
+        }>End session</button>
+      </div>
+      <p class="shortcut-hint">${TOGGLE_SHORTCUT_LABEL} to open/close</p>
+    </div>
+  `;
+}
+
+// Opens the outcome prompt when the session state calls for it: after an accepted
 // submit, or after a guess made while skipping (so a reload keeps the reveal).
 function syncOutcomePrompt() {
   const currentProblem = getCurrentProblem();
   if (!currentProblem || isSessionComplete(activeSession)) {
-    removeOutcomePrompt();
+    closeOutcomePrompt();
     return;
   }
 
-  if (activeSession.acceptedSlug === currentProblem.slug) {
-    openOutcomePrompt("accepted");
-  } else if (activeSession.patternChoices?.length && !isGuessPending()) {
-    openOutcomePrompt("skip");
-  } else if (outcomePromptMode === "skip") {
-    renderOutcomePrompt();
-  } else {
-    removeOutcomePrompt();
+  const mode =
+    activeSession.acceptedSlug === currentProblem.slug
+      ? "accepted"
+      : activeSession.patternChoices?.length && !isGuessPending()
+        ? "skip"
+        : null;
+  if (mode) {
+    // Only a new prompt opens the menu, so it stays hidden once the user collapses it.
+    if (mode !== outcomePromptMode) {
+      openOutcomePrompt(mode);
+    }
+  } else if (outcomePromptMode !== "skip") {
+    closeOutcomePrompt();
   }
 }
 
 function openOutcomePrompt(mode) {
   outcomePromptMode = mode;
-  renderOutcomePrompt();
+  sessionMenuOpen = true;
+}
+
+function closeOutcomePrompt() {
+  if (outcomePromptMode) {
+    // The prompt opened the menu or took it over, so the menu goes with it.
+    sessionMenuOpen = false;
+  }
+
+  outcomePromptMode = null;
+  outcomePromptError = "";
 }
 
 // Accepted: name the pattern (when the session asks), see the answer, then Next.
 // Skip: the same, then Skip. Without pattern choices it's the plain Next prompt.
 function renderOutcomePrompt() {
-  const currentProblem = getCurrentProblem();
-  if (!currentProblem || !outcomePromptMode) {
-    removeOutcomePrompt();
-    return;
-  }
-
-  if (!outcomePromptHost?.isConnected) {
-    outcomePromptHost = document.createElement("div");
-    outcomePromptHost.id = "neetcode-randomizer-outcome-host";
-    outcomePromptHost.style.position = "fixed";
-    outcomePromptHost.style.left = "50%";
-    outcomePromptHost.style.bottom = "28px";
-    outcomePromptHost.style.transform = "translateX(-50%)";
-    outcomePromptHost.style.zIndex = "2147483647";
-    outcomePromptHost.attachShadow({ mode: "open" });
-    document.documentElement.appendChild(outcomePromptHost);
-  }
-
   const isAccepted = outcomePromptMode === "accepted";
   const choices = activeSession.patternChoices || [];
   const guess = activeSession.currentGuess ?? null;
-  const pattern = currentProblem.topics[0];
+  const pattern = getCurrentProblem().topics[0];
   const disabled = actionPending ? "disabled" : "";
 
   let body;
@@ -786,37 +807,13 @@ function renderOutcomePrompt() {
     `;
   }
 
-  outcomePromptHost.shadowRoot.innerHTML = `
-    <style>${getOutcomePromptStyles()}</style>
-    <section class="prompt ${isAccepted ? "accepted" : "skipping"}" aria-label="${isAccepted ? "Accepted submission" : "Skip problem"}">
+  return `
+    <section class="prompt ${outcomePromptMode}" aria-label="${isAccepted ? "Accepted submission" : "Skip problem"}">
       <strong>${isAccepted ? "Correct" : "Skipping"}${isAccepted && isSessionPaused() ? `<span class="clock-note">Clock paused until Next</span>` : ""}</strong>
       ${body}
       ${outcomePromptError ? `<span class="error" role="alert">${escapeHtml(outcomePromptError)}</span>` : ""}
     </section>
   `;
-
-  for (const button of outcomePromptHost.shadowRoot.querySelectorAll("[data-guess]")) {
-    button.addEventListener("click", () => {
-      void submitPatternGuess(button.dataset.guess);
-    });
-  }
-
-  for (const button of outcomePromptHost.shadowRoot.querySelectorAll("[data-help]")) {
-    button.addEventListener("click", () => {
-      void submitOutsideHelp(button.dataset.help);
-    });
-  }
-
-  for (const button of outcomePromptHost.shadowRoot.querySelectorAll("[data-action]")) {
-    button.addEventListener("click", () => {
-      if (button.dataset.action === "cancel") {
-        removeOutcomePrompt();
-        return;
-      }
-
-      void handleSidebarAction(button.dataset.action);
-    });
-  }
 }
 
 const HELP_LABELS = { none: "None", hint: "Hint", solution: "Solution" };
@@ -850,7 +847,7 @@ async function submitOutsideHelp(level) {
 
   // Next waits for this, otherwise the attempt could be recorded without it.
   actionPending = true;
-  renderOutcomePrompt();
+  renderSessionBar();
   try {
     const response = await chrome.runtime.sendMessage({
       type: "RECORD_OUTSIDE_HELP",
@@ -874,8 +871,7 @@ async function submitOutsideHelp(level) {
     actionPending = false;
   }
 
-  renderOutcomePrompt();
-  renderSessionSidebar();
+  renderSessionBar();
 }
 
 async function submitPatternGuess(guess) {
@@ -905,16 +901,8 @@ async function submitPatternGuess(guess) {
     outcomePromptError = error.message;
   }
 
-  renderOutcomePrompt();
-  renderSessionSidebar();
+  renderSessionBar();
   syncTopicsDisclosure();
-}
-
-function removeOutcomePrompt() {
-  outcomePromptHost?.remove();
-  outcomePromptHost = null;
-  outcomePromptMode = null;
-  outcomePromptError = "";
 }
 
 function getCelebrationStats() {
@@ -937,7 +925,7 @@ function showCelebrationScreen() {
 
   celebrationSessionId = activeSession.id;
   removeCelebrationScreen();
-  removeOutcomePrompt();
+  closeOutcomePrompt();
 
   const { totalMs, averageMs, times } = getCelebrationStats();
   const solvedCount = times.filter((entry) => entry.outcome === "completed").length;
@@ -1005,7 +993,7 @@ function showCelebrationScreen() {
       }
 
       if (button.dataset.action === "end") {
-        void handleSidebarAction("end");
+        void handleSessionAction("end");
       }
     });
   }
@@ -1236,164 +1224,20 @@ function getCelebrationStyles() {
   `;
 }
 
-function renderHeaderTimer() {
-  if (!activeSession) {
-    removeHeaderTimer();
-    return;
-  }
-
-  ensureHeaderTimerHost();
-  mountHeaderTimer();
-
-  const total = getSessionSize(activeSession);
-  const isComplete = activeSession.currentIndex >= total;
-  const isPaused = isSessionPaused();
-  const position = isComplete
-    ? `${total}/${total}`
-    : `${activeSession.currentIndex + 1}/${total}`;
-  const pauseLabel = isPaused ? "Resume session" : "Pause session";
-
-  headerTimerHost.shadowRoot.innerHTML = `
-    <style>${getHeaderTimerStyles()}</style>
-    <div class="timer-bar ${isPaused ? "paused" : ""}" aria-label="Practice session timers">
-      <span class="progress">${position}</span>
-      <span class="divider" aria-hidden="true"></span>
-      <span class="timer">
-        <span class="label">Session</span>
-        <strong id="lr-header-session-timer">${formatElapsed(getSessionElapsed(activeSession))}</strong>
-      </span>
-      <span class="divider" aria-hidden="true"></span>
-      <span class="timer">
-        <span class="label">Problem</span>
-        <strong id="lr-header-problem-timer">${formatElapsed(getProblemElapsed())}</strong>
-      </span>
-      ${
-        isComplete
-          ? ""
-          : `<button class="pause-button" type="button" title="${pauseLabel}" aria-label="${pauseLabel}">${
-              isPaused ? PLAY_ICON : PAUSE_ICON
-            }</button>`
-      }
-    </div>
-  `;
-
-  headerTimerHost.shadowRoot
-    .querySelector(".pause-button")
-    ?.addEventListener("click", () => void handleSidebarAction("pause"));
-}
-
-function ensureHeaderTimerHost() {
-  if (headerTimerHost?.isConnected) {
-    return;
-  }
-
-  headerTimerHost = document.createElement("div");
-  headerTimerHost.id = "neetcode-randomizer-header-timer-host";
-  headerTimerHost.attachShadow({ mode: "open" });
-}
-
-function mountHeaderTimer() {
-  if (headerTimerHost.parentElement !== document.documentElement) {
-    document.documentElement.appendChild(headerTimerHost);
-  }
-
-  headerTimerHost.style.position = "fixed";
-  // The navbar's own layer: above the page, under NeetCode's overlays and our sidebar.
-  headerTimerHost.style.zIndex = "151";
-  headerTimerHost.style.transform = "translate(-50%, -50%)";
-  positionHeaderTimer();
-}
-
-// Fixed at the navbar's center, measured instead of placed inside it, so NeetCode's
-// navbar styles can't move it. Re-measured on resize and on the URL watch tick.
-function positionHeaderTimer() {
-  if (!headerTimerHost?.isConnected) {
-    return;
-  }
-
-  const rect = findPageHeaderAnchor()?.getBoundingClientRect();
-  const hasNavbar = Boolean(rect?.width && rect.height);
-  headerTimerHost.style.left = hasNavbar ? `${rect.left + rect.width / 2}px` : "50%";
-  headerTimerHost.style.top = hasNavbar ? `${rect.top + rect.height / 2}px` : "28px";
-}
-
-// Bare header tags on NeetCode belong to modals, so only the problem navbar qualifies.
-function findPageHeaderAnchor() {
-  return (
-    document.querySelector("app-problem-navbar .my-navbar") ||
-    document.querySelector("app-problem-navbar")
-  );
-}
-
-function removeHeaderTimer() {
-  headerTimerHost?.remove();
-  headerTimerHost = null;
-}
-
-async function saveSidebarPrefs() {
-  const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
-  const settings = {
-    autoResetEnabled: true,
-    ...(stored[SETTINGS_STORAGE_KEY] || {})
-  };
-
-  await chrome.storage.local.set({
-    [SETTINGS_STORAGE_KEY]: {
-      ...settings,
-      sidebarPrefs
-    }
-  });
-}
-
 function updateTimerDisplay() {
   if (!activeSession) {
     return;
   }
 
-  if (!headerTimerHost?.isConnected) {
-    renderHeaderTimer();
+  if (!sessionBarHost?.isConnected) {
+    renderSessionBar();
   }
 
   const sessionText = formatElapsed(getSessionElapsed(activeSession));
   const problemText = formatElapsed(getProblemElapsed());
 
-  if (sidebarHost?.shadowRoot) {
-    const sessionTimer = sidebarHost.shadowRoot.getElementById("lr-session-timer");
-    const problemTimer = sidebarHost.shadowRoot.getElementById("lr-problem-timer");
-    const progressTab = sidebarHost.shadowRoot.querySelector(".tab-progress");
-
-    if (sessionTimer) {
-      sessionTimer.textContent = sessionText;
-    }
-
-    if (problemTimer) {
-      problemTimer.textContent = problemText;
-    }
-
-    if (progressTab) {
-      const total = getSessionSize(activeSession);
-      const isComplete = activeSession.currentIndex >= total;
-      progressTab.textContent = isComplete
-        ? `${total}/${total}`
-        : `${activeSession.currentIndex + 1}/${total}`;
-    }
-  }
-
-  if (headerTimerHost?.shadowRoot) {
-    const headerSessionTimer = headerTimerHost.shadowRoot.getElementById(
-      "lr-header-session-timer"
-    );
-    const headerProblemTimer = headerTimerHost.shadowRoot.getElementById(
-      "lr-header-problem-timer"
-    );
-
-    if (headerSessionTimer) {
-      headerSessionTimer.textContent = sessionText;
-    }
-
-    if (headerProblemTimer) {
-      headerProblemTimer.textContent = problemText;
-    }
+  for (const timer of sessionBarHost.shadowRoot.querySelectorAll("[data-timer]")) {
+    timer.textContent = timer.dataset.timer === "session" ? sessionText : problemText;
   }
 }
 
@@ -1409,7 +1253,7 @@ function getCurrentProblemPausedMs() {
   return activeSession?.currentProblemPausedMs || 0;
 }
 
-async function handleSidebarAction(action) {
+async function handleSessionAction(action) {
   if (!activeSession || actionPending) {
     return;
   }
@@ -1417,6 +1261,7 @@ async function handleSidebarAction(action) {
   // Next and Skip go through the pattern question first.
   if ((action === "next" || action === "skip") && isGuessPending()) {
     openOutcomePrompt(action === "next" ? "accepted" : "skip");
+    renderSessionBar();
     return;
   }
 
@@ -1453,7 +1298,6 @@ async function handleSidebarAction(action) {
   }
 
   actionPending = true;
-  renderOutcomePrompt();
   overlayMessage =
     action === "pause"
       ? activeSession.isPaused
@@ -1464,7 +1308,7 @@ async function handleSidebarAction(action) {
       : action === "end"
         ? "Ending session…"
         : "Loading the next problem…";
-  renderSessionSidebar();
+  renderSessionBar();
 
   try {
     const response = await chrome.runtime.sendMessage(message);
@@ -1494,100 +1338,152 @@ async function handleSidebarAction(action) {
     }
 
     // The storage change usually lands before this response and renders the pending text.
-    renderSessionSidebar();
+    renderSessionBar();
   } catch (error) {
     console.error(`Failed to ${action} session:`, error);
     logDebugEvent("action_failed", { action, error: error.message });
     actionPending = false;
     overlayMessage = error.message;
     outcomePromptError = error.message;
-    renderSessionSidebar();
-    renderOutcomePrompt();
+    renderSessionBar();
   }
 }
 
-function getSidebarStyles() {
+function getSessionBarStyles() {
   return `
-    :host { all: initial; }
-    * { box-sizing: border-box; }
-    .sidebar {
-      display: flex;
-      height: 100vh;
-      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    :host {
+      all: initial;
+      display: block;
       pointer-events: none;
     }
-    .sidebar > * { pointer-events: auto; }
-    .toggle-tab {
+    * { box-sizing: border-box; }
+    .session-bar {
+      position: relative;
       display: flex;
-      flex-direction: column;
       align-items: center;
-      justify-content: center;
-      gap: 8px;
-      width: 38px;
-      margin-top: 88px;
-      padding: 12px 6px;
-      border: 1px solid rgba(255, 255, 255, .15);
-      border-right: 0;
-      border-radius: 14px 0 0 14px;
-      background: rgba(29, 28, 30, .96);
+      gap: 6px;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .timer-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 12px;
+      border: 1px solid rgba(255, 255, 255, .13);
+      border-radius: 999px;
+      background: rgba(29, 28, 30, .92);
       color: #f4f4f4;
-      box-shadow: -8px 0 24px rgba(0, 0, 0, .22);
-      cursor: pointer;
-      transition: background-color .15s ease, transform .15s ease;
-    }
-    .toggle-tab:hover { background: rgba(38, 37, 39, .98); }
-    .chevron {
-      font-size: 18px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
+      backdrop-filter: blur(14px);
+      font-size: 12px;
       line-height: 1;
+      white-space: nowrap;
+    }
+    .timer-bar .progress {
       color: #a3b3ff;
-      font-weight: 700;
-    }
-    .tab-label {
-      writing-mode: vertical-rl;
-      transform: rotate(180deg);
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: .12em;
-      color: #7c86ff;
-    }
-    .tab-progress {
       font-size: 11px;
-      font-weight: 700;
-      color: #d4d4d4;
+      font-weight: 800;
       font-variant-numeric: tabular-nums;
     }
-    .panel {
-      width: 320px;
-      height: 100vh;
+    .timer-bar .divider {
+      width: 1px;
+      height: 14px;
+      background: rgba(255, 255, 255, .16);
+    }
+    .timer-bar .timer {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .timer-bar .label {
+      color: #a3a3a3;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+    }
+    .timer-bar strong {
+      color: #f4f4f4;
+      font-size: 13px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+    .timer-bar.paused strong { color: #a3a3a3; }
+    .pause-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      margin: -4px -6px -4px 0;
+      padding: 0;
+      border: 0;
+      border-radius: 999px;
+      background: #292929;
+      color: #f4f4f4;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+    .pause-button:hover { background: #615fff; }
+    .pause-button svg { width: 12px; height: 12px; fill: currentColor; }
+    .menu-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      align-self: stretch;
+      width: 28px;
+      padding: 0;
+      border: 1px solid rgba(255, 255, 255, .13);
+      border-radius: 999px;
+      background: rgba(29, 28, 30, .92);
+      color: #d4d4d4;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
+      backdrop-filter: blur(14px);
+      cursor: pointer;
+      pointer-events: auto;
+    }
+    .menu-toggle:hover, .menu-toggle.open { background: #292929; color: #ffffff; }
+    .menu-toggle.accepted { border-color: rgba(0, 188, 125, .7); color: #00bc7d; }
+    .menu-toggle.skip { border-color: rgba(210, 130, 0, .7); color: #d28200; }
+    .menu-toggle svg {
+      width: 14px;
+      height: 14px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .menu-toggle.open svg { transform: rotate(180deg); }
+  `;
+}
+
+function getSessionMenuStyles() {
+  return `
+    .menu {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      width: 340px;
+      max-width: calc(100vw - 16px);
+      max-height: calc(100vh - 72px);
       overflow-y: auto;
-      padding: 18px 16px 24px;
-      border-left: 1px solid rgba(255, 255, 255, .12);
+      padding: 14px;
+      border: 1px solid rgba(255, 255, 255, .15);
+      border-radius: 16px;
       background: rgba(29, 28, 30, .96);
       color: #f4f4f4;
-      box-shadow: -12px 0 40px rgba(0, 0, 0, .28);
+      box-shadow: 0 18px 45px rgba(0, 0, 0, .4);
       backdrop-filter: blur(18px);
       font-size: 13px;
       line-height: 1.4;
-      transition: transform .24s ease, opacity .24s ease;
+      pointer-events: auto;
     }
-    .sidebar.collapsed .panel {
-      width: 0;
-      padding: 0;
-      opacity: 0;
-      overflow: hidden;
-      transform: translateX(100%);
-      border-left: 0;
-      box-shadow: none;
-    }
-    .sidebar.expanded .panel {
-      opacity: 1;
-      transform: translateX(0);
-    }
-    .header, .progress-row, .primary-actions, .secondary-actions, .stats, .timers {
+    .menu-header, .progress-row, .primary-actions, .secondary-actions, .stats, .timers {
       display: flex;
       align-items: center;
     }
-    .header { justify-content: space-between; gap: 12px; }
+    .menu-header { justify-content: space-between; gap: 12px; }
     .eyebrow {
       margin: 0 0 2px;
       color: #7c86ff;
@@ -1596,7 +1492,7 @@ function getSidebarStyles() {
       letter-spacing: .1em;
       text-transform: uppercase;
     }
-    h2 { margin: 0; font-size: 16px; letter-spacing: -.02em; }
+    .menu h2 { margin: 0; font-size: 16px; letter-spacing: -.02em; }
     .state {
       flex: 0 0 auto;
       padding: 5px 8px;
@@ -1610,13 +1506,13 @@ function getSidebarStyles() {
     .timers {
       justify-content: space-between;
       gap: 8px;
-      margin-top: 16px;
+      margin-top: 12px;
       padding: 10px 12px;
       border: 1px solid rgba(255, 255, 255, .08);
       border-radius: 12px;
       background: rgba(255, 255, 255, .04);
     }
-    .timer { flex: 1; }
+    .timers .timer { flex: 1; }
     .timer-label {
       display: block;
       color: #a3a3a3;
@@ -1624,7 +1520,7 @@ function getSidebarStyles() {
       font-weight: 700;
       text-transform: uppercase;
     }
-    .timer strong {
+    .timers strong {
       display: block;
       margin-top: 2px;
       font-size: 18px;
@@ -1633,7 +1529,7 @@ function getSidebarStyles() {
     }
     .progress-row {
       justify-content: space-between;
-      margin-top: 14px;
+      margin-top: 12px;
       color: #a3a3a3;
       font-size: 11px;
     }
@@ -1652,7 +1548,7 @@ function getSidebarStyles() {
       transition: width .25s ease;
     }
     .problem {
-      margin-top: 14px;
+      margin-top: 12px;
       padding: 12px;
       border: 1px solid rgba(255, 255, 255, .08);
       border-radius: 12px;
@@ -1686,7 +1582,7 @@ function getSidebarStyles() {
     }
     .notice.success { background: rgba(0, 188, 125, .12); color: #00bc7d; }
     .primary-actions { gap: 8px; margin-top: 12px; }
-    .button {
+    .primary-actions .button {
       flex: 1;
       min-height: 38px;
       border: 0;
@@ -1696,11 +1592,10 @@ function getSidebarStyles() {
       font-weight: 700;
       cursor: pointer;
     }
-    .next { background: linear-gradient(135deg, #615fff, #4f39f6); }
-    .skip { background: rgba(255, 255, 255, .09); }
-    .button:disabled, .text-button:disabled { opacity: .38; cursor: not-allowed; }
+    .primary-actions .next { background: linear-gradient(135deg, #615fff, #4f39f6); }
+    .primary-actions .skip { background: rgba(255, 255, 255, .09); }
     .secondary-actions { justify-content: space-between; margin-top: 10px; }
-    .text-button {
+    .menu .text-button {
       border: 0;
       padding: 4px;
       background: transparent;
@@ -1710,7 +1605,8 @@ function getSidebarStyles() {
       font-weight: 600;
       cursor: pointer;
     }
-    .text-button.danger { color: #d12d34; }
+    .menu .text-button.danger { color: #d12d34; }
+    .menu button:disabled { opacity: .4; cursor: not-allowed; }
     .shortcut-hint {
       margin: 10px 0 0;
       color: #737373;
@@ -1722,39 +1618,36 @@ function getSidebarStyles() {
 
 function getOutcomePromptStyles() {
   return `
-    :host { all: initial; }
-    * { box-sizing: border-box; }
     .prompt {
       display: flex;
       flex-direction: column;
       gap: 8px;
-      width: min(560px, calc(100vw - 32px));
-      padding: 12px 14px;
-      border: 1px solid rgba(0, 188, 125, .25);
-      border-radius: 16px;
-      background: rgba(29, 28, 30, .96);
-      color: #f4f4f4;
-      box-shadow: 0 18px 45px rgba(0, 0, 0, .35);
-      backdrop-filter: blur(18px);
-      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin-bottom: 14px;
+      padding: 12px;
+      border: 1px solid rgba(0, 188, 125, .3);
+      border-radius: 12px;
+      background: rgba(0, 188, 125, .06);
     }
-    .prompt.skipping { border-color: rgba(210, 130, 0, .3); }
-    strong {
+    .prompt.skip {
+      border-color: rgba(210, 130, 0, .35);
+      background: rgba(210, 130, 0, .06);
+    }
+    .prompt strong {
       color: #00bc7d;
       font-size: 14px;
       line-height: 1.2;
     }
-    .skipping strong { color: #d28200; }
-    .clock-note {
+    .prompt.skip strong { color: #d28200; }
+    .prompt span {
+      color: #d4d4d4;
+      font-size: 12px;
+      line-height: 1.3;
+    }
+    .prompt .clock-note {
       margin-left: 8px;
       color: #a3a3a3;
       font-size: 11px;
       font-weight: 500;
-    }
-    span {
-      color: #d4d4d4;
-      font-size: 12px;
-      line-height: 1.3;
     }
     .choices {
       display: flex;
@@ -1776,31 +1669,24 @@ function getOutcomePromptStyles() {
       background: rgba(97, 95, 255, .15);
     }
     .choice.unsure { color: #a3a3a3; }
-    .text-button {
+    .prompt .text-button {
       align-self: flex-start;
-      border: 0;
       padding: 2px 0;
-      background: transparent;
-      color: #a3b3ff;
-      font: inherit;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
     }
     .result {
       display: flex;
       align-items: center;
       gap: 14px;
     }
-    .reveal {
+    .prompt .reveal {
       flex: 1;
       min-width: 0;
       font-size: 13px;
     }
-    .reveal.right { color: #00bc7d; font-weight: 700; }
-    .reveal.wrong { color: #d12d34; }
-    .reveal b { color: #f4f4f4; }
-    .next {
+    .prompt .reveal.right { color: #00bc7d; font-weight: 700; }
+    .prompt .reveal.wrong { color: #d12d34; }
+    .prompt .reveal b { color: #f4f4f4; }
+    .prompt .next {
       min-height: 36px;
       border: 0;
       border-radius: 10px;
@@ -1812,8 +1698,8 @@ function getOutcomePromptStyles() {
       font-weight: 800;
       cursor: pointer;
     }
-    .next.skip { background: rgba(255, 255, 255, .12); }
-    .next:hover:not(:disabled) { filter: brightness(1.05); }
+    .prompt .next.skip { background: rgba(255, 255, 255, .12); }
+    .prompt .next:hover:not(:disabled) { filter: brightness(1.05); }
     .help-row {
       display: flex;
       flex-wrap: wrap;
@@ -1844,83 +1730,9 @@ function getOutcomePromptStyles() {
       color: #ffffff;
       font-weight: 700;
     }
-    .help-option.selected:disabled { opacity: 1; }
-    .help-note { color: #a3a3a3; font-size: 11px; }
-    .error { color: #d12d34; font-size: 11px; }
-    button:disabled { opacity: .45; cursor: not-allowed; }
-  `;
-}
-
-function getHeaderTimerStyles() {
-  return `
-    :host {
-      display: block;
-      pointer-events: none;
-    }
-    * { box-sizing: border-box; }
-    .timer-bar {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      padding: 6px 12px;
-      border: 1px solid rgba(255, 255, 255, .13);
-      border-radius: 999px;
-      background: rgba(29, 28, 30, .92);
-      color: #f4f4f4;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
-      backdrop-filter: blur(14px);
-      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      font-size: 12px;
-      line-height: 1;
-      white-space: nowrap;
-    }
-    .progress {
-      color: #a3b3ff;
-      font-size: 11px;
-      font-weight: 800;
-      font-variant-numeric: tabular-nums;
-    }
-    .divider {
-      width: 1px;
-      height: 14px;
-      background: rgba(255, 255, 255, .16);
-    }
-    .timer {
-      display: inline-flex;
-      align-items: baseline;
-      gap: 6px;
-    }
-    .label {
-      color: #a3a3a3;
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: .04em;
-      text-transform: uppercase;
-    }
-    strong {
-      color: #f4f4f4;
-      font-size: 13px;
-      font-weight: 800;
-      font-variant-numeric: tabular-nums;
-    }
-    .paused strong { color: #a3a3a3; }
-    .pause-button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 22px;
-      height: 22px;
-      margin: -4px -6px -4px 0;
-      padding: 0;
-      border: 0;
-      border-radius: 999px;
-      background: #292929;
-      color: #f4f4f4;
-      cursor: pointer;
-      pointer-events: auto;
-    }
-    .pause-button:hover { background: #615fff; }
-    .pause-button svg { width: 12px; height: 12px; fill: currentColor; }
+    .prompt .help-option.selected:disabled { opacity: 1; }
+    .prompt .help-note { color: #a3a3a3; font-size: 11px; }
+    .prompt .error { color: #d12d34; font-size: 11px; }
   `;
 }
 
@@ -1978,7 +1790,7 @@ function syncPageTitle() {
   }
 
   pageTitle = { slug, title };
-  renderSessionSidebar();
+  renderSessionBar();
 }
 
 function getDisplayedTitle(problem) {
