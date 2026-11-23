@@ -289,7 +289,9 @@ function getCurrentProblemElapsed(session) {
 function startCurrentProblem(session) {
   session.acceptedSlug = null;
   session.currentSolveMs = null;
-  session.currentProblemStartedAt = Date.now();
+  // A reroll on a paused clock starts the problem at the pause, so the resume, which adds
+  // the whole pause to currentProblemPausedMs, leaves it at zero.
+  session.currentProblemStartedAt = getEffectiveNow(session);
   session.currentProblemPausedMs = 0;
   session.currentWrongSubmits = 0;
   session.currentHelp = "none";
