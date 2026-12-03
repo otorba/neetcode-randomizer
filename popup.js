@@ -46,6 +46,7 @@ async function init() {
     hydrateSettingsForm();
     populateTopicOptions();
     updateQuestionCountOptions();
+    await flagPausedBackup();
   } catch (error) {
     console.error("Failed to initialize extension:", error);
     setStatusMessage("Could not load problem data. Reload the extension.");
@@ -524,6 +525,14 @@ function setSessionStatus(message) {
   const status = document.getElementById("session-status");
   if (status) {
     status.textContent = message;
+  }
+}
+
+// Chrome drops the backup folder's permission on restart; only the progress page can ask again.
+async function flagPausedBackup() {
+  const stored = await chrome.storage.local.get(BACKUP_STATUS_STORAGE_KEY);
+  if (stored[BACKUP_STATUS_STORAGE_KEY]?.error) {
+    setStatusMessage("The last backup didn't save. Open Progress and press Export to fix it.");
   }
 }
 

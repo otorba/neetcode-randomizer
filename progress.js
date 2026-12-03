@@ -11,6 +11,8 @@ const elements = {
   mixupList: document.getElementById("mixup-list"),
   attemptList: document.getElementById("attempt-list"),
   exportButton: document.getElementById("export-button"),
+  backupFolderButton: document.getElementById("backup-folder-button"),
+  backupStatus: document.getElementById("backup-status"),
   importInput: document.getElementById("import-input"),
   clearButton: document.getElementById("clear-button"),
   debugLogButton: document.getElementById("debug-log-button"),
@@ -24,6 +26,7 @@ document.addEventListener("DOMContentLoaded", init);
 
 async function init() {
   elements.exportButton.addEventListener("click", exportHistory);
+  elements.backupFolderButton.addEventListener("click", chooseBackupFolder);
   elements.importInput.addEventListener("change", importHistory);
   elements.clearButton.addEventListener("click", clearHistory);
   elements.debugLogButton.addEventListener("click", exportDebugLog);
@@ -31,7 +34,11 @@ async function init() {
     if (areaName === "local" && changes[HISTORY_STORAGE_KEY]) {
       render(changes[HISTORY_STORAGE_KEY].newValue || []);
     }
+    if (areaName === "local" && changes[BACKUP_STATUS_STORAGE_KEY]) {
+      void renderBackupStatus();
+    }
   });
+  void renderBackupStatus();
 
   const response = await fetch(chrome.runtime.getURL(DATA_PATH));
   const problems = await response.json();
@@ -199,8 +206,77 @@ function formatAttemptMeta(attempt, isRepeat) {
   return parts.join(" · ");
 }
 
+// With a backup folder, Export writes there; the click also grants the permission Chrome
+// drops on restart, which resumes the automatic backups. Without one, or when the folder
+// can't be written, it downloads the file instead.
 async function exportHistory() {
-  downloadJson("history", await getHistory());
+  const history = await getHistory();
+  const folder = await getBackupFolder();
+  if (!folder) {
+    downloadJson("history", history);
+    return;
+  }
+
+  if ((await folder.requestPermission({ mode: "readwrite" })) !== "granted") {
+    await recordBackupError(BACKUP_PERMISSION_ERROR);
+    downloadJson("history", history);
+    setStatus(`No access to "${folder.name}", so the export went to Downloads.`);
+    return;
+  }
+
+  try {
+    const fileName = await writeHistoryBackup(folder, history);
+    setStatus(`Saved ${fileName} to "${folder.name}".`);
+  } catch (error) {
+    await recordBackupError(error.message);
+    downloadJson("history", history);
+    setStatus(`Couldn't write to "${folder.name}" (${error.message}), so the export went to Downloads.`);
+  }
+}
+
+async function chooseBackupFolder() {
+  let folder;
+  try {
+    folder = await window.showDirectoryPicker({ id: "backup-folder", mode: "readwrite" });
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      setStatus(error.message);
+    }
+    return;
+  }
+
+  await setBackupFolder(folder);
+  await renderBackupStatus();
+  // The first backup right away shows the folder works.
+  try {
+    const fileName = await writeHistoryBackup(folder, await getHistory());
+    setStatus(`Saved ${fileName} to "${folder.name}".`);
+  } catch (error) {
+    await recordBackupError(error.message);
+    setStatus(`Couldn't write to "${folder.name}": ${error.message}`);
+  }
+}
+
+async function renderBackupStatus() {
+  const folder = await getBackupFolder();
+  if (!folder) {
+    elements.backupStatus.textContent =
+      "Export downloads the file. Pick a backup folder to save it there and back up after every session.";
+    return;
+  }
+
+  const stored = await chrome.storage.local.get(BACKUP_STATUS_STORAGE_KEY);
+  const status = stored[BACKUP_STATUS_STORAGE_KEY] || {};
+  const last = status.at ? ` Last backup ${formatAgo(Date.now() - status.at)}, ${status.fileName}.` : "";
+  if (status.error === BACKUP_PERMISSION_ERROR) {
+    elements.backupStatus.textContent =
+      `Backups to "${folder.name}" are paused until Chrome gets access again: press Export.${last}`;
+  } else if (status.error) {
+    elements.backupStatus.textContent =
+      `The last backup to "${folder.name}" failed (${status.error}). Press Export to retry or pick another folder.${last}`;
+  } else {
+    elements.backupStatus.textContent = `Backing up to "${folder.name}" after every session.${last}`;
+  }
 }
 
 // The log plus the state it acted on, so one file is enough to troubleshoot from.
@@ -224,7 +300,7 @@ function downloadJson(name, data) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = `neetcode-randomizer-${name}-${new Date().toISOString().slice(0, 10)}.json`;
+  link.download = getExportFileName(name);
   link.click();
   URL.revokeObjectURL(link.href);
 }

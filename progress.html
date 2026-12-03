@@ -15,6 +15,7 @@
           <h1>Progress</h1>
         </div>
         <div class="data-actions">
+          <button type="button" class="button" id="backup-folder-button" title="Pick a folder for Export and for a backup after every session">Backup folder</button>
           <button type="button" class="button" id="export-button">Export</button>
           <label class="button" for="import-input">Import</label>
           <input type="file" id="import-input" accept="application/json,.json" hidden />
@@ -22,6 +23,7 @@
           <button type="button" class="button danger" id="clear-button">Clear history</button>
         </div>
       </header>
+      <p id="backup-status" class="status"></p>
       <p id="status-message" class="status" aria-live="polite"></p>
 
       <section class="summary" id="summary"></section>
@@ -79,6 +81,7 @@
     <script src="data/problem-lists.js"></script>
     <script src="data/recommender.js"></script>
     <script src="ui-helpers.js"></script>
+    <script src="backup.js"></script>
     <script src="progress.js"></script>
   </body>
 </html>

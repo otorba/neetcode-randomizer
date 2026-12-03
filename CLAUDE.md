@@ -17,6 +17,14 @@ at neetcode.io. Keep the original copyright line in `LICENSE`.
   export / import (merge) / clear of the history. Writes `attemptHistory` directly. "Debug log"
   downloads `neetcode-randomizer-debug-log-<date>.json`: the `debugLog` entries plus the current
   `activeSession`, `settings` and extension version.
+- `backup.js`: the backup folder (iCloud or any folder the user picks with "Backup folder" on
+  the progress page). The `FileSystemDirectoryHandle` lives in the extension's IndexedDB
+  (`chrome.storage` can't hold it). Export writes `neetcode-randomizer-history-<date>.json`
+  there instead of downloading, and the background writes the same file when a session
+  completes or ends (`backUpHistory`, one file per day). Chrome drops the write permission on
+  restart and only a click on an extension page can grant it again, so the background records
+  `backupStatus.error = "permission"`, the popup flags it, and the next Export asks. Loaded by
+  the progress page and the background; the folder picker can't run in the popup (it closes).
 - `ui-helpers.js`: `escapeHtml`, `formatElapsed`, the session clock and size (`getSessionElapsed`,
   `getSessionSize`, `isSessionComplete`), `getProblemSlugFromPath` and `HELP_LEVELS` /
   `maxHelpLevel`; loaded before `content.js` (manifest), by the popup and progress page, and by
@@ -151,6 +159,11 @@ in-page styles in `content.js` use literal colors from the same palette.
   loaded before the scripts, serve with `python3 -m http.server`, and screenshot with
   `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=...`.
   Give the harness page `<meta charset="utf-8">`, otherwise `›` and `·` render as mojibake.
+- The backup write path can be checked headless without the picker: load the extension in
+  Chrome for Testing (`~/.cache/puppeteer/chrome`; branded Chrome ignores `--load-extension`)
+  with `--remote-debugging-port`, store an OPFS directory (`navigator.storage.getDirectory()`)
+  with `setBackupFolder`, and call `endSession` / `exportHistory` over CDP. The real picker and
+  the permission prompt after a restart need a manual check.
 - Submission detection, auto-reset and the navbar timer can only be verified on live neetcode.io via
   `chrome://extensions` -> Load unpacked. Say so when reporting; don't claim them as tested.
 

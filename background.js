@@ -1,4 +1,4 @@
-importScripts("ui-helpers.js", "data/problem-lists.js", "data/recommender.js");
+importScripts("ui-helpers.js", "data/problem-lists.js", "data/recommender.js", "backup.js");
 
 const SESSION_STORAGE_KEY = "activeSession";
 const DATA_PATH = "data/problems.json";
@@ -326,6 +326,7 @@ async function moveToNextProblem(session, status, tabId) {
   if (!nextProblem) {
     session.completedAt = getEffectiveNow(session);
     await setSession(session);
+    await backUpHistory();
     return { ok: true, status: "completed" };
   }
 
@@ -356,7 +357,34 @@ async function endSession(sessionId) {
   }
 
   await chrome.storage.local.remove(SESSION_STORAGE_KEY);
+  await backUpHistory();
   return { ok: true, status: "ended" };
+}
+
+// Runs when a session completes or ends (a completed session that is then ended writes the
+// same file twice). Does nothing until a folder is chosen on the progress page, and never
+// fails the session message.
+async function backUpHistory() {
+  const folder = await getBackupFolder();
+  if (!folder) {
+    return;
+  }
+
+  let error = null;
+  if ((await folder.queryPermission({ mode: "readwrite" })) !== "granted") {
+    error = BACKUP_PERMISSION_ERROR;
+  } else {
+    try {
+      await writeHistoryBackup(folder, await getAttemptHistory());
+    } catch (writeError) {
+      error = writeError.message;
+    }
+  }
+
+  if (error) {
+    await recordBackupError(error);
+  }
+  appendDebugLog({ source: "background", event: "BACKUP", ok: !error, error });
 }
 
 async function toggleSessionPause(sessionId) {

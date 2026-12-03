@@ -1,10 +1,13 @@
 // Shared by content.js (listed before it in the manifest), popup.js, progress.js and
 // background.js (importScripts), so nothing here may touch the DOM at load time.
 
-// Least to most help on a problem; a higher level replaces a lower one.
 // Written only by the background (one writer, no lost appends); the progress page downloads it.
 const DEBUG_LOG_STORAGE_KEY = "debugLog";
 
+// The last backup to the chosen folder (backup.js); the popup reads it to flag a paused backup.
+const BACKUP_STATUS_STORAGE_KEY = "backupStatus";
+
+// Least to most help on a problem; a higher level replaces a lower one.
 const HELP_LEVELS = ["none", "hint", "solution"];
 
 function maxHelpLevel(a, b) {
